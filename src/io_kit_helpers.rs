@@ -1,14 +1,13 @@
-use std::mem::MaybeUninit;
-
 use libc::{mach_port_t, KERN_SUCCESS, MACH_PORT_NULL};
 use objc2_core_foundation::{CFRetained, CFString, ConcreteType, CFUUID};
 use objc2_io_kit::{
     io_iterator_t, io_registry_entry_t, io_service_t, kIORegistryIterateParents,
     kIORegistryIterateRecursively, kIOServicePlane, kIOUSBPlane, IOCFPlugInInterface,
     IOCreatePlugInInterfaceForService, IOIteratorNext, IOMainPort, IORegistryEntryCreateIterator,
-    IORegistryEntryGetName, IORegistryEntrySearchCFProperty, IORegistryGetRootEntry,
-    IOUSBDeviceInterface,
+    IORegistryEntryGetChildIterator, IORegistryEntryGetName, IORegistryEntrySearchCFProperty,
+    IORegistryGetRootEntry, IOUSBDeviceInterface,
 };
+use std::mem::MaybeUninit;
 
 type SInt32 = i32;
 
@@ -69,8 +68,8 @@ pub fn io_main_port() -> Result<mach_port_t, String> {
     }
 }
 
-pub fn io_registry_get_root_entry(port: mach_port_t) -> Result<io_registry_entry_t, String> {
-    match IORegistryGetRootEntry(port) {
+pub fn io_registry_get_root_entry(main_port: mach_port_t) -> Result<io_registry_entry_t, String> {
+    match IORegistryGetRootEntry(main_port) {
         0 => Err("IORegistryGetRootEntry returned 0".to_string()),
         pointer => Ok(pointer),
     }
@@ -120,6 +119,29 @@ pub fn io_registry_entry_get_name(service: io_service_t) -> String {
     unsafe { IORegistryEntryGetName(service, &mut i8buf) };
     let u8buf = unsafe { std::mem::transmute::<[i8; 128], [u8; 128]>(i8buf) };
     std::str::from_utf8(&u8buf).unwrap_or_default().to_string()
+}
+
+pub fn io_register_find_all_children(entry: io_registry_entry_t) -> Vec<mach_port_t> {
+    let mut vec = Vec::<mach_port_t>::new();
+    io_register_traverse_children(entry, &mut vec);
+    vec
+}
+
+fn io_register_traverse_children(entry: io_registry_entry_t, vec: &mut Vec<mach_port_t>) {
+    let mut iterator = MaybeUninit::<io_iterator_t>::uninit();
+    unsafe {
+        let result = IORegistryEntryGetChildIterator(
+            entry,
+            kIOServicePlane.as_ptr().cast_mut() as *mut [i8; 128],
+            iterator.as_mut_ptr(),
+        );
+        if !iterator.as_ptr().is_null() && result == KERN_SUCCESS {
+            while let Some(child) = io_iterator_next(iterator.assume_init()) {
+                vec.push(child);
+                io_register_traverse_children(child, vec);
+            }
+        }
+    }
 }
 
 pub fn plugin_query_interface(

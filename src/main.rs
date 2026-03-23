@@ -3,8 +3,8 @@ use objc2_core_foundation::{CFNumber, CFString};
 use objc2_io_kit::IOObjectRelease;
 
 use crate::io_kit_helpers::{
-    io_create_plugin_interface, io_iterator_next, io_main_port, io_registry_entry_create_iterator,
-    io_registry_get_property, io_registry_get_root_entry, plugin_query_interface,
+    io_create_plugin_interface, io_iterator_next, io_main_port, io_register_find_all_children,
+    io_registry_entry_create_iterator, io_registry_get_property, io_registry_get_root_entry,
 };
 
 fn main() {
@@ -14,16 +14,6 @@ fn main() {
 
     while let Some(service) = io_iterator_next(iter) {
         let Some(plugin) = io_create_plugin_interface(service) else {
-            continue;
-        };
-        IOObjectRelease(service);
-
-        let maybe_device = plugin_query_interface(plugin);
-        unsafe {
-            (**plugin).Release.unwrap()(plugin as _);
-        }
-
-        let Some(device) = maybe_device else {
             continue;
         };
 
@@ -43,26 +33,32 @@ fn main() {
             .as_i32()
             .unwrap();
 
-        let vid = unsafe {
-            let mut vid: u16 = 0;
-            (**device).GetDeviceVendor.unwrap()(device as _, &mut vid);
-            vid
-        };
+        let vid = io_registry_get_property::<CFNumber>(service, "idVendor")
+            .unwrap_or(CFNumber::new_i32(0))
+            .as_i32()
+            .unwrap();
 
-        let pid = unsafe {
-            let mut pid: u16 = 0;
-            (**device).GetDeviceProduct.unwrap()(device as _, &mut pid);
-            pid
-        };
+        let pid = io_registry_get_property::<CFNumber>(service, "idProduct")
+            .unwrap_or(CFNumber::new_i32(0))
+            .as_i32()
+            .unwrap();
 
-        unsafe {
-            (**device).Release.unwrap()(device as _);
-        }
+        let ports = io_register_find_all_children(service)
+            .iter()
+            .flat_map(|&child| io_registry_get_property::<CFString>(child, "IODialinDevice"))
+            .map(|port| port.to_string())
+            .reduce(|acc, elem| acc + ", " + &elem)
+            .unwrap_or("".to_string());
 
         println!(
-            "0x{:08x}:0x{:02x} {:04x}:{:04x} {} ({})",
-            location_id, address, vid, pid, name, vendor
+            "0x{:08x}:0x{:02x} {:04x}:{:04x} {} ({}) {}",
+            location_id, address, vid, pid, name, vendor, ports
         );
+
+        unsafe {
+            (**plugin).Release.unwrap()(plugin as _);
+        }
+        IOObjectRelease(service);
     }
     IOObjectRelease(iter);
 }
